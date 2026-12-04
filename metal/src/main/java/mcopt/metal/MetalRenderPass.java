@@ -9,9 +9,11 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.PointerBuffer;
@@ -212,6 +214,14 @@ abstract class MetalRenderPass implements RenderPassBackend {
 		this.dirtyUpTo = 0;
 	}
 
+	private static final Set<String> warnedClosed = new HashSet<>();
+
+	private static long closedView(MetalTexture.View view) {
+		String label = view.texture().getLabel();
+		if (warnedClosed.add(label)) System.err.println("mcopt: a draw sampled closed texture '" + label + "', binding nothing in its place");
+		return 0;
+	}
+
 	private void bindUniform(MetalUniform uniform, int index, Object value) {
 		int i = index;
 		switch (uniform.kind()) {
@@ -221,7 +231,10 @@ abstract class MetalRenderPass implements RenderPassBackend {
 			}
 			case SAMPLED_IMAGE -> {
 				MetalUniform.Texture ts = (MetalUniform.Texture) value;
-				Native.texture(this.enc, i, ((MetalTexture.View) ts.view()).handle, ((MetalSampler) ts.sampler()).handle());
+				MetalTexture.View view = (MetalTexture.View) ts.view();
+				// A closed view's MTLTexture may be freed already; GL samples deleted textures as black, so mods can keep stale views.
+				long handle = view.isClosed() ? closedView(view) : view.handle;
+				Native.texture(this.enc, i, handle, ((MetalSampler) ts.sampler()).handle());
 			}
 			case TEXEL_BUFFER -> {
 				GpuBufferSlice slice = (GpuBufferSlice) value;
