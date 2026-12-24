@@ -4,7 +4,8 @@
 // See NOTICE.
 //
 // Sodium's block_layer_opaque.fsh reading the lean outputs of sodium_terrain.vs.metal. The loader prepends
-// "#define ALPHA_CUTOUT x" for the cutout and translucent passes, like Sodium's own shader defines.
+// "#define ALPHA_CUTOUT x" for the cutout and translucent passes, like Sodium's own shader defines, and CAMERA_OFFSET when
+// Sodium's u_Globals has one (0.9.3 on).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -12,6 +13,9 @@ struct u_Globals {
     float4x4 u_ProjectionMatrix;
     float4x4 u_ModelViewMatrix;
     float4 u_FogColor;
+#ifdef CAMERA_OFFSET
+    float3 u_CameraOffset;
+#endif
     float2 u_EnvironmentFog;
     float2 u_RenderFog;
     float2 u_TexelSize;

@@ -11,7 +11,11 @@
 static NSString *probeSource = @
 	"#include <metal_stdlib>\n"
 	"using namespace metal;\n"
-	"struct Globals { float4x4 proj; float4x4 modelView; float4 fogColor; float2 envFog; float2 renderFog; float2 texelSize; float2 texCoordShrink;\n"
+	"struct Globals { float4x4 proj; float4x4 modelView; float4 fogColor;\n"
+	"#ifdef CAMERA_OFFSET\n"
+	"                float3 cameraOffset;\n"
+	"#endif\n"
+	"                float2 envFog; float2 renderFog; float2 texelSize; float2 texCoordShrink;\n"
 	"                float fadePeriodInv; uint useRGSS; };\n"
 	"struct Draw { packed_float3 origin; uint quadBase; uint quads; uint kind; };\n"  // kind: 0 solid, 1 cutout, 2 translucent
 	"struct Vertex { uint posHi; uint posLo; uint color; uint tex; uint lightData; };\n"  // Sodium's 20-byte compact vertex
@@ -21,6 +25,9 @@ static NSString *probeSource = @
 	"  uint3 lo = (uint3(v.posLo) >> uint3(0, 10, 20)) & 1023u;\n"
 	"  float3 p = float3((hi << 10) | lo) * 3.0517578125e-05 - 8.0;\n"
 	"  p += float3(d.origin) + float3((uint3(v.lightData >> 24) >> uint3(5, 0, 2)) & uint3(7, 3, 7)) * 16.0;\n"
+	"#ifdef CAMERA_OFFSET\n"
+	"  p -= g.cameraOffset;\n"
+	"#endif\n"
 	"  uint2 t = uint2(v.tex & 0xFFFFu, v.tex >> 16);\n"
 	"  uv = select(float2(-1.0), float2(1.0), (t >> 15) != 0u) * g.texCoordShrink + float2(t & 32767u) / 32768.0;\n"
 	"  float4 c = (g.proj * g.modelView) * float4(p, 1.0);\n"
@@ -137,11 +144,11 @@ static void drawAll(id<MTLRenderCommandEncoder> r, const uint8_t *draws, int cou
 
 // Fills bits (1 per quad, visible), classes (1 byte per quad, see probe_classify) and *pixels (covered pixels). 0 on success.
 int mc_probe(Ctx *ctx, const uint8_t *draws, int count, uint32_t totalQuads, id<MTLBuffer> globals, uint64_t globalsOffset, id<MTLTexture> atlas,
-	id<MTLSamplerState> atlasSampler, int width, int height, int depthCompare, int frontIsClockwise, uint32_t *bitsOut, uint8_t *classesOut, uint32_t *pixelsOut, char *err, int errCap) {
+	id<MTLSamplerState> atlasSampler, int width, int height, int depthCompare, int frontIsClockwise, int cameraOffset, uint32_t *bitsOut, uint8_t *classesOut, uint32_t *pixelsOut, char *err, int errCap) {
 	@autoreleasepool {
 		NSError *e = nil;
 		id<MTLDevice> dev = ctx->device;
-		id<MTLLibrary> lib = [[dev newLibraryWithSource:probeSource options:nil error:&e] autorelease];
+		id<MTLLibrary> lib = [[dev newLibraryWithSource:cameraOffset ? [@"#define CAMERA_OFFSET\n" stringByAppendingString:probeSource] : probeSource options:nil error:&e] autorelease];
 		id<MTLRenderPipelineState> opaque = lib ? probePipeline(ctx, lib, @"probe_opaque_fs", MTLPixelFormatR32Uint, &e) : nil;
 		id<MTLRenderPipelineState> translucent = opaque ? probePipeline(ctx, lib, @"probe_translucent_fs", MTLPixelFormatInvalid, &e) : nil;
 		id<MTLComputePipelineState> mark = translucent ? [[dev newComputePipelineStateWithFunction:[[lib newFunctionWithName:@"probe_mark"] autorelease] error:&e] autorelease] : nil;

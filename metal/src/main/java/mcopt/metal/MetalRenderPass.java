@@ -151,6 +151,18 @@ abstract class MetalRenderPass implements RenderPassBackend {
 		this.recording = null;
 	}
 
+	/**
+	 * A draw MetalTerrain can't record arrived under a recorded pipeline (Polydium draws Sodium's terrain indirect): draws
+	 * what was recorded so far, then binds the pipeline itself, so this draw and the pipeline's later ones are encoded directly.
+	 */
+	private void stopRecording() {
+		MetalPipeline p = this.recording;
+		if (p == null) return;
+		this.flushTerrain(false);
+		Native.pipeline(this.enc, p.withDepth, p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		this.rebind();
+	}
+
 	/** After MetalTerrain split the pass: the reopened encoder has none of the frontend's state, so bind it all again. */
 	private void rebind() {
 		Arrays.fill(this.bound, null);
@@ -188,15 +200,15 @@ abstract class MetalRenderPass implements RenderPassBackend {
 
 	void pushConstants(long address, int length) {
 		if (this.encoder.probe != null && length >= 12) this.encoder.probe.pushConstants(address);
+		if (MetalTerrain.OCC && length <= this.pushConstants.length) {
+			this.pushConstantsLength = length;
+			MemoryUtil.memByteBuffer(address, length).get(0, this.pushConstants, 0, length);
+		}
 		if (this.recording != null) {
 			this.encoder.terrain.pushConstants(address, length);
 			return;
 		}
 		Native.bytes(this.enc, MetalConst.PUSH_CONSTANTS_INDEX, address, length);
-		if (MetalTerrain.OCC && length <= this.pushConstants.length) {
-			this.pushConstantsLength = length;
-			MemoryUtil.memByteBuffer(address, length).get(0, this.pushConstants, 0, length);
-		}
 	}
 
 	@Override
@@ -218,9 +230,9 @@ abstract class MetalRenderPass implements RenderPassBackend {
 		if (vertexBuffer == null) return;
 		if (MetalConst.VERTEX_BUFFER_BASE + slot > 30) throw new IllegalArgumentException("Metal backend supports vertex buffer slots 0-3, got " + slot);
 		if (slot == 0) this.vertexBuffer0 = vertexBuffer;
+		this.vertexBuffers[slot] = vertexBuffer;
 		if (this.recording != null) return;
 		Native.vertexBuffer(this.enc, MetalConst.VERTEX_BUFFER_BASE + slot, this.encoder.use(vertexBuffer.buffer()).handle, vertexBuffer.offset());
-		this.vertexBuffers[slot] = vertexBuffer;
 	}
 
 	@Override
@@ -290,6 +302,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void drawIndexed(int indexCount, int instanceCount, int firstIndex, int vertexOffset, int firstInstance) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(1);
+		this.stopRecording();
 		this.indices += (long) indexCount * instanceCount;
 		String name = Objects.requireNonNull(this.pipeline).name;
 		boolean clouds = name.equals("minecraft:pipeline/clouds") || name.equals("minecraft:pipeline/flat_clouds");
@@ -319,6 +332,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void multiDrawIndexed(IntBuffer drawParameters, int instanceCount, int firstInstance, int drawCount) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(drawCount);
+		this.stopRecording();
 		Native.multiDrawIndexed(this.enc, MemoryUtil.memAddress(drawParameters), drawCount, instanceCount, firstInstance);
 	}
 
@@ -360,6 +374,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void drawIndexedIndirect(GpuBufferSlice commands, int drawCount) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(drawCount);
+		this.stopRecording();
 		Native.drawIndexedIndirect(this.enc, this.encoder.use(commands.buffer()).handle, commands.offset(), drawCount);
 	}
 
@@ -367,6 +382,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void draw(int vertexCount, int instanceCount, int firstVertex, int firstInstance) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(1);
+		this.stopRecording();
 		this.indices += (long) vertexCount * instanceCount;
 		Native.draw(this.enc, vertexCount, instanceCount, firstVertex, firstInstance);
 	}
@@ -375,6 +391,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void multiDraw(IntBuffer drawParameters, int instanceCount, int firstInstance, int drawCount) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(drawCount);
+		this.stopRecording();
 		Native.multiDraw(this.enc, MemoryUtil.memAddress(drawParameters), drawCount, instanceCount, firstInstance);
 	}
 
@@ -382,6 +399,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void multiDraw(IntBuffer firstVertices, IntBuffer vertexCounts, int drawCount) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(drawCount);
+		this.stopRecording();
 		Native.multiDrawSeparate(this.enc, MemoryUtil.memAddress(firstVertices), MemoryUtil.memAddress(vertexCounts), drawCount);
 	}
 
@@ -389,6 +407,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	public void drawIndirect(GpuBufferSlice commands, int drawCount) {
 		if (this.pipeline == null) return;
 		this.bindUniforms(drawCount);
+		this.stopRecording();
 		Native.drawIndirect(this.enc, this.encoder.use(commands.buffer()).handle, commands.offset(), drawCount);
 	}
 

@@ -81,7 +81,7 @@ final class MetalProbe {
 			}
 			long pixels = stack.ncalloc(4, 1, 4), err = stack.nmalloc(1, 1024);
 			if (Native.probe(ctx, drawsPtr, this.draws.size(), this.totalQuads, this.globals, this.globalsOffset, this.atlas, this.atlasSampler, this.width, this.height,
-				this.depthCompare, 1, bits, classes, pixels, err, 1024) != 0) {
+				this.depthCompare, 1, Pipelines.cameraOffset ? 1 : 0, bits, classes, pixels, err, 1024) != 0) {
 				System.out.println("mcopt-probe: failed: " + MemoryUtil.memUTF8(err));
 				return;
 			}

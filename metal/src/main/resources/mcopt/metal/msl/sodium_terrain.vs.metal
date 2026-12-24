@@ -15,6 +15,9 @@
 // terrain pass as one instanced draw over the quads that survived culling (mcterrain.m), 64 per instance; the 384-entry
 // index buffer turns vertex_id into quad * 4 + corner. Vertices come from Sodium's geometry arenas through their GPU
 // addresses, decoded as the vertex fetch would (RG32_UINT, RGBA8_UNORM, RG16_UINT, RGBA8_UINT: 20 bytes).
+//
+// Pipelines.java defines, from what Sodium's own shader has: CAMERA_OFFSET (0.9.3 on), SPHERICAL_FOG, and SODIUM_OUTPUTS with
+// the *_SLOTs for a twin that feeds Sodium's own fragment shader (0.9.4 on).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -22,6 +25,9 @@ struct u_Globals {
     float4x4 u_ProjectionMatrix;
     float4x4 u_ModelViewMatrix;
     float4 u_FogColor;
+#ifdef CAMERA_OFFSET
+    float3 u_CameraOffset;
+#endif
     float2 u_EnvironmentFog;
     float2 u_RenderFog;
     float2 u_TexelSize;
@@ -30,10 +36,23 @@ struct u_Globals {
     uint u_UseRGSS;
 };
 
+#ifndef GLOBALS_SLOT
+#define GLOBALS_SLOT 0
+#define TIME_SLOT 1
+#define LIGHT_SLOT 2
+#endif
+
 struct main0_out {
+#ifdef SODIUM_OUTPUTS
+    float4 v_Color [[user(locn0)]];
+    float2 v_TexCoord [[user(locn1)]];
+    float2 v_FragDistance [[user(locn2)]];
+    float v_fadeFactor [[user(locn3)]];
+#else
     half4 v_Color [[user(locn0)]];
     float2 v_TexCoord [[user(locn1)]];
     half2 v_Fog [[user(locn2)]];
+#endif
     float4 gl_Position [[position]];
 };
 
@@ -49,19 +68,32 @@ static main0_out shade(uint2 a_Position, float4 a_Color, uint2 a_TexCoord, uint4
     float3 local = float3((hi << uint3(10u)) | lo) * 3.0517578125e-05 + float3(-8.0);
     uint drawId = a_LightAndData.w;
     float3 position = local + (float3(r.origin) + float3((uint3(drawId) >> uint3(5u, 0u, 2u)) & uint3(7u, 3u, 7u)) * 16.0);
+#ifdef CAMERA_OFFSET
+    position -= g.u_CameraOffset;
+#endif
 
-    float cylindrical = max(length(position.xz), abs(position.y));
     float spherical = length(position);
+#ifdef SPHERICAL_FOG
+    float cylindrical = spherical;
+#else
+    float cylindrical = max(length(position.xz), abs(position.y));
+#endif
+    int chunkFade = sectionTimeInfo.read(r.id * 256u + drawId).x;
+    float fade = chunkFade < 0 ? 1.0 : clamp(float(r.time - chunkFade) * g.u_FadePeriodInv, 0.0, 1.0);
+    float4 color = a_Color * lightTex.sample(lightSampler, float2(a_LightAndData.xy) / 256.0, level(0.0));
+#ifdef SODIUM_OUTPUTS
+    out.v_FragDistance = float2(cylindrical, spherical);
+    out.v_fadeFactor = fade;
+    out.v_Color = color;
+#else
     out.v_Fog = half2((spherical - g.u_EnvironmentFog.x) / (g.u_EnvironmentFog.y - g.u_EnvironmentFog.x),
                       (cylindrical - g.u_RenderFog.x) / (g.u_RenderFog.y - g.u_RenderFog.x));
-
-    int chunkFade = sectionTimeInfo.read(r.id * 256u + drawId).x;
-    half fade = chunkFade < 0 ? 1.0h : half(clamp(float(r.time - chunkFade) * g.u_FadePeriodInv, 0.0, 1.0));
-    if (fade < 1.0h) out.v_Fog.x = max(out.v_Fog.x, half(1.0 - float(fade)));
+    if (fade < 1.0) out.v_Fog.x = max(out.v_Fog.x, half(1.0 - fade));
+    out.v_Color = half4(color);
+#endif
 
     out.gl_Position = (g.u_ProjectionMatrix * g.u_ModelViewMatrix) * float4(position, 1.0);
     out.gl_Position.y = -out.gl_Position.y; // the backend flips vertex Y (see MetalPipeline)
-    out.v_Color = half4(a_Color * lightTex.sample(lightSampler, float2(a_LightAndData.xy) / 256.0, level(0.0)));
     float2 bias = select(float2(-1.0), float2(1.0), (a_TexCoord >> uint2(15u)) != uint2(0u));
     out.v_TexCoord = bias * g.u_TexCoordShrink + float2(a_TexCoord & uint2(32767u)) / 32768.0;
     return out;
@@ -73,8 +105,9 @@ static main0_out shade(uint2 a_Position, float4 a_Color, uint2 a_TexCoord, uint4
 struct Quad { uint firstVertex; uint packed; };
 struct Arenas { device const uint *vertices[8]; };
 
-vertex main0_out main0(uint vid [[vertex_id]], uint iid [[instance_id]], constant u_Globals& g [[buffer(0)]],
-                       texture_buffer<int> u_SectionTimeInfo [[texture(1)]], texture2d<float> u_LightTex [[texture(2)]], sampler u_LightTexSmplr [[sampler(2)]],
+vertex main0_out main0(uint vid [[vertex_id]], uint iid [[instance_id]], constant u_Globals& g [[buffer(GLOBALS_SLOT)]],
+                       texture_buffer<int> u_SectionTimeInfo [[texture(TIME_SLOT)]], texture2d<float> u_LightTex [[texture(LIGHT_SLOT)]],
+                       sampler u_LightTexSmplr [[sampler(LIGHT_SLOT)]],
                        const device Quad *quads [[buffer(20)]], const device Region *regions [[buffer(21)]], constant Arenas &arenas [[buffer(22)]])
 {
     Quad q = quads[iid * 64u + (vid >> 2)];

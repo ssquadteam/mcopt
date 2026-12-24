@@ -9,6 +9,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import mcopt.metal.Msl.Translated;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryStack;
@@ -44,6 +47,12 @@ final class Pipelines {
 		"sodium:pipeline/solid_terrain", "",
 		"sodium:pipeline/cutout_terrain", "#define ALPHA_CUTOUT 0.5\n",
 		"sodium:pipeline/translucent_terrain", "#define ALPHA_CUTOUT 0.01\n");
+
+	/** Sodium 0.9.4's solid and cutout terrain: drawn with its own shaders, whose fog varies with the options, but pulled twins for MetalTerrain. */
+	private static final Set<String> SODIUM_TWINS = Set.of("sodium:pipeline/terrain_solid", "sodium:pipeline/terrain_cutout");
+	/** Sodium's u_Globals has a u_CameraOffset (0.9.3 on) after u_FogColor, which its terrain is moved by. */
+	static volatile boolean cameraOffset;
+	static final int CAMERA_OFFSET_AT = 144;
 
 	/** -Dmcopt.metal.builtinMsl=false compiles Sodium's terrain from its own SPIR-V again, for A/B runs. */
 	private static final boolean BUILTIN_MSL = Boolean.parseBoolean(System.getProperty("mcopt.metal.builtinMsl",
@@ -82,9 +91,14 @@ final class Pipelines {
 			Translated f = translate(fragmentSpv, false, bindings, false);
 			if (DUMP_DIR != null) dump(name, v, f);
 			String defines = BUILTIN_MSL ? SODIUM_TERRAIN.get(name) : null;
+			String twinDefines = null;
 			if (defines != null) {
-				v = new Translated(resource("sodium_terrain.vs.metal"), v.entry());
-				f = new Translated(defines + resource("sodium_terrain.fs.metal"), f.entry());
+				twinDefines = terrainDefines(v.msl());
+				v = new Translated(twinDefines + resource("sodium_terrain.vs.metal"), v.entry());
+				f = new Translated(twinDefines + defines + resource("sodium_terrain.fs.metal"), f.entry());
+			} else if (BUILTIN_MSL && SODIUM_TWINS.contains(name)) {
+				twinDefines = terrainDefines(v.msl()) + "#define SODIUM_OUTPUTS\n#define GLOBALS_SLOT " + slot(v.msl(), "u_Globals& \\w+", "buffer")
+					+ "\n#define TIME_SLOT " + slot(v.msl(), "u_SectionTimeInfo", "texture") + "\n#define LIGHT_SLOT " + slot(v.msl(), "u_LightTex", "texture") + "\n";
 			}
 			if (OVERRIDE_DIR != null) {
 				v = override(name + ".vs.metal", v);
@@ -109,9 +123,9 @@ final class Pipelines {
 				if (withoutDepth == 0) throw new IllegalStateException(name + ": " + MemoryUtil.memUTF8(err));
 			}
 			long pulled = 0;
-			if (defines != null && MetalTerrain.OCC && !name.contains("translucent")) {
+			if (twinDefines != null && MetalTerrain.OCC && !name.contains("translucent")) {
 				// Translucent stays on Sodium's own draws: its quads are drawn in sorted index-buffer order.
-				String twin = "#define PULLED\n" + resource("sodium_terrain.vs.metal");
+				String twin = "#define PULLED\n" + twinDefines + resource("sodium_terrain.vs.metal");
 				plib = library(ctx, twin, err);
 				if (plib == 0) throw new IllegalStateException(name + " pulled vertex: " + MemoryUtil.memUTF8(err));
 				pulled = Native.pipelineNew(ctx, plib, vname, flib, fname, describe.describe(stack, true, false), err, 4096);
@@ -132,6 +146,18 @@ final class Pipelines {
 				stateNs += t3 - t2;
 			}
 		}
+	}
+
+	/** The defines that make sodium_terrain.*.metal match Sodium's own vertex shader, given its translation. */
+	private static String terrainDefines(String msl) {
+		cameraOffset = msl.contains("u_CameraOffset");
+		return (cameraOffset ? "#define CAMERA_OFFSET\n" : "") + (msl.contains("abs(") ? "" : "#define SPHERICAL_FOG\n");
+	}
+
+	private static int slot(String msl, String parameter, String kind) {
+		Matcher m = Pattern.compile(parameter + " \\[\\[" + kind + "\\((\\d+)\\)").matcher(msl);
+		if (!m.find()) throw new IllegalStateException("Sodium's terrain shader has no " + parameter + ":\n" + msl);
+		return Integer.parseInt(m.group(1));
 	}
 
 	/**
