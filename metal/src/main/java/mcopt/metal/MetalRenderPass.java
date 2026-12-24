@@ -52,7 +52,11 @@ abstract class MetalRenderPass implements RenderPassBackend {
 	private final byte[] pushConstants = new byte[128];
 	private int pushConstantsLength;
 
-	private final boolean hasDepth;
+	/** Set by setViewport (26.4 on); otherwise Metal's default, the whole attachment. */
+	private final int[] viewport = new int[4];
+	private boolean hasViewport;
+
+	private boolean hasDepth;
 	MetalRenderPass(MetalEncoder encoder, boolean hasDepth, int x, int y, int width, int height) {
 		this.encoder = encoder;
 		this.enc = encoder.enc;
@@ -96,6 +100,36 @@ abstract class MetalRenderPass implements RenderPassBackend {
 		this.dirtyUpTo = 0;
 	}
 
+	/** The frontend moved on to the next subpass, drawn by an encoder of its own that has none of the old one's state. */
+	void subpass() {
+		this.setMetalPipeline(null);
+		this.hasDepth = this.encoder.nextSubpass();
+		Arrays.fill(this.pending, null);
+		Arrays.fill(this.bound, null);
+		this.dirtyUpTo = 0;
+		this.restoreEncoderState();
+		if (this.indexHandle != 0) Native.index(this.enc, this.indexHandle, this.indexInt);
+	}
+
+	void viewport(int x, int y, int width, int height) {
+		ApiNative.viewport(this.enc, x, y, width, height);
+		this.viewport[0] = x;
+		this.viewport[1] = y;
+		this.viewport[2] = width;
+		this.viewport[3] = height;
+		this.hasViewport = true;
+	}
+
+	/** Scissor, viewport and vertex buffers, for a reopened encoder. */
+	private void restoreEncoderState() {
+		Native.scissor(this.enc, this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3]);
+		if (this.hasViewport) ApiNative.viewport(this.enc, this.viewport[0], this.viewport[1], this.viewport[2], this.viewport[3]);
+		for (int slot = 0; slot < this.vertexBuffers.length; slot++) {
+			GpuBufferSlice vb = this.vertexBuffers[slot];
+			if (vb != null) Native.vertexBuffer(this.enc, MetalConst.VERTEX_BUFFER_BASE + slot, this.encoder.use(vb.buffer()).handle, vb.offset());
+		}
+	}
+
 	/** Called by the encoder when the frontend ends the pass. */
 	void end() {
 		this.flushTerrain(false);
@@ -122,11 +156,7 @@ abstract class MetalRenderPass implements RenderPassBackend {
 		Arrays.fill(this.bound, null);
 		this.dirtyUpTo = Objects.requireNonNull(this.pipeline).slots.size();
 		this.bindUniforms(0);
-		Native.scissor(this.enc, this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3]);
-		for (int slot = 0; slot < this.vertexBuffers.length; slot++) {
-			GpuBufferSlice vb = this.vertexBuffers[slot];
-			if (vb != null) Native.vertexBuffer(this.enc, MetalConst.VERTEX_BUFFER_BASE + slot, this.encoder.use(vb.buffer()).handle, vb.offset());
-		}
+		this.restoreEncoderState();
 		if (this.pushConstantsLength == 0) return;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			ByteBuffer bytes = stack.malloc(this.pushConstantsLength).put(this.pushConstants, 0, this.pushConstantsLength).flip();
@@ -235,6 +265,11 @@ abstract class MetalRenderPass implements RenderPassBackend {
 				// A closed view's MTLTexture may be freed already; GL samples deleted textures as black, so mods can keep stale views.
 				long handle = view.isClosed() ? closedView(view) : view.handle;
 				Native.texture(this.enc, i, handle, ((MetalSampler) ts.sampler()).handle());
+			}
+			case INPUT_ATTACHMENT -> {
+				// An earlier subpass's attachment, read at the fragment's own pixel: SPIRV-Cross makes subpassLoad a texture read.
+				MetalTexture.View view = (MetalTexture.View) value;
+				Native.texture(this.enc, i, view.isClosed() ? closedView(view) : view.handle, 0);
 			}
 			case TEXEL_BUFFER -> {
 				GpuBufferSlice slice = (GpuBufferSlice) value;

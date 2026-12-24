@@ -65,13 +65,21 @@ final class Pipelines {
 
 	static Handles build(MetalEncoder encoder, String name, ByteBuffer vertexSpv, ByteBuffer fragmentSpv, int uniformCount, Describer describe,
 		boolean hasDepthState, int compare, boolean writeDepth, boolean points) {
+		int[] bindings = new int[uniformCount];
+		for (int i = 0; i < uniformCount; i++) bindings[i] = i;
+		return build(encoder, name, vertexSpv, fragmentSpv, bindings, describe, hasDepthState, compare, writeDepth, points);
+	}
+
+	/** bindings[i]: the SPIR-V binding (set 0) of the uniform that goes in slot i. */
+	static Handles build(MetalEncoder encoder, String name, ByteBuffer vertexSpv, ByteBuffer fragmentSpv, int[] bindings, Describer describe,
+		boolean hasDepthState, int compare, boolean writeDepth, boolean points) {
 		long ctx = encoder.ctx;
 		long t0 = System.nanoTime(), t1 = t0, t2 = t0;
 		long vlib = 0, flib = 0, plib = 0;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long err = stack.nmalloc(1, 4096);
-			Translated v = translate(vertexSpv, true, uniformCount, points);
-			Translated f = translate(fragmentSpv, false, uniformCount, false);
+			Translated v = translate(vertexSpv, true, bindings, points);
+			Translated f = translate(fragmentSpv, false, bindings, false);
 			if (DUMP_DIR != null) dump(name, v, f);
 			String defines = BUILTIN_MSL ? SODIUM_TERRAIN.get(name) : null;
 			if (defines != null) {
@@ -216,19 +224,22 @@ final class Pipelines {
 	}
 	static int mslHits, mslMisses;
 
-	private static Translated translate(ByteBuffer spv, boolean vertex, int uniformCount, boolean points) {
-		if (!MSL_CACHE) return Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points);
+	private static Translated translate(ByteBuffer spv, boolean vertex, int[] bindings, boolean points) {
+		if (!MSL_CACHE) return Msl.translate(spv.asIntBuffer(), vertex, bindings, points);
 		String key;
 		try {
 			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
 			md.update(MSL_KEY_SALT.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 			md.update((byte) (vertex ? 0 : 1));
-			md.update(java.nio.ByteBuffer.allocate(4).putInt(uniformCount).array());
+			md.update(java.nio.ByteBuffer.allocate(4).putInt(bindings.length).array());
+			for (int i = 0; i < bindings.length; i++) {
+				if (bindings[i] != i) md.update(java.nio.ByteBuffer.allocate(8).putInt(i).putInt(bindings[i]).array());
+			}
 			md.update((byte) (points ? 1 : 0));
 			md.update(spv.duplicate());
 			key = java.util.HexFormat.of().formatHex(md.digest());
 		} catch (java.security.NoSuchAlgorithmException e) {
-			return Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points);
+			return Msl.translate(spv.asIntBuffer(), vertex, bindings, points);
 		}
 		java.nio.file.Path file = MSL_DIR.resolve(key);
 		try {
@@ -237,13 +248,13 @@ final class Pipelines {
 			if (nl > 0) {
 				mslHits++;
 				Translated hit = new Translated(text.substring(nl + 1), text.substring(0, nl));
-				if (MSL_MODE.equals("verify") && !hit.equals(Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points))) mslMismatches++;
+				if (MSL_MODE.equals("verify") && !hit.equals(Msl.translate(spv.asIntBuffer(), vertex, bindings, points))) mslMismatches++;
 				return hit;
 			}
 		} catch (java.io.IOException missing) {
 			// not cached yet
 		}
-		Translated t = Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points);
+		Translated t = Msl.translate(spv.asIntBuffer(), vertex, bindings, points);
 		mslMisses++;
 		try {
 			java.nio.file.Files.createDirectories(MSL_DIR);

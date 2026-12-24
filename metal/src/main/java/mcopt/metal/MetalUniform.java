@@ -6,7 +6,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import org.jspecify.annotations.Nullable;
 
 record MetalUniform(String name, Kind kind, @Nullable GpuFormat format) {
-	enum Kind { UNIFORM_BUFFER, SAMPLED_IMAGE, TEXEL_BUFFER }
+	enum Kind { UNIFORM_BUFFER, SAMPLED_IMAGE, TEXEL_BUFFER, INPUT_ATTACHMENT }
 
 	record Texture(GpuTextureView view, GpuSampler sampler) {
 	}

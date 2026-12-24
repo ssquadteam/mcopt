@@ -16,7 +16,7 @@ final class Msl {
 	private Msl() {
 	}
 
-	static Translated translate(IntBuffer spirv, boolean vertex, int uniformCount, boolean points) {
+	static Translated translate(IntBuffer spirv, boolean vertex, int[] bindings, boolean points) {
 		int model = vertex ? Spv.SpvExecutionModelVertex : Spv.SpvExecutionModelFragment;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			PointerBuffer out = stack.callocPointer(1);
@@ -36,7 +36,7 @@ final class Msl {
 				// Metal rejects a pipeline whose vertex function writes point size unless it draws points; GL and Vulkan ignore it.
 				if (vertex) spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, points);
 				check(context, spvc_compiler_install_compiler_options(compiler, options), "install options");
-				for (int i = 0; i < uniformCount; i++) bind(stack, compiler, model, 0, i, i);
+				for (int i = 0; i < bindings.length; i++) bind(stack, compiler, model, 0, bindings[i], i);
 				bind(stack, compiler, model, SPVC_MSL_PUSH_CONSTANT_DESC_SET, SPVC_MSL_PUSH_CONSTANT_BINDING, MetalConst.PUSH_CONSTANTS_INDEX);
 				check(context, spvc_compiler_compile(compiler, out), "compile");
 				String msl = MemoryUtil.memUTF8(out.get(0));

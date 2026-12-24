@@ -74,6 +74,11 @@ final class MetalSurface implements GpuSurfaceBackend {
 		Native.layerConfigure(this.ctx, this.layer, config.width(), config.height(), (vsync || FrameGen.enabled() || PACE_SYNC && this.paced ? 1 : 0) | DRAWABLES << 8);
 	}
 
+	/** 26.4 on: only Direct3D surfaces are DXGI ones. */
+	public boolean isDXGI() {
+		return false;
+	}
+
 	@Override
 	public boolean isSuboptimal() {
 		return false;
