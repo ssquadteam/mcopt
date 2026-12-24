@@ -9,6 +9,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import mcopt.metal.Msl.Translated;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryStack;
@@ -45,6 +48,12 @@ final class Pipelines {
 		"sodium:pipeline/cutout_terrain", "#define ALPHA_CUTOUT 0.5\n",
 		"sodium:pipeline/translucent_terrain", "#define ALPHA_CUTOUT 0.01\n");
 
+	/** Sodium 0.9.4's solid and cutout terrain: drawn with its own shaders, whose fog varies with the options, but pulled twins for MetalTerrain. */
+	private static final Set<String> SODIUM_TWINS = Set.of("sodium:pipeline/terrain_solid", "sodium:pipeline/terrain_cutout");
+	/** Sodium's u_Globals has a u_CameraOffset (0.9.3 on) after u_FogColor, which its terrain is moved by. */
+	static volatile boolean cameraOffset;
+	static final int CAMERA_OFFSET_AT = 144;
+
 	/** -Dmcopt.metal.builtinMsl=false compiles Sodium's terrain from its own SPIR-V again, for A/B runs. */
 	private static final boolean BUILTIN_MSL = Boolean.parseBoolean(System.getProperty("mcopt.metal.builtinMsl",
 		net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("iris") ? "false" : "true"));
@@ -65,18 +74,31 @@ final class Pipelines {
 
 	static Handles build(MetalEncoder encoder, String name, ByteBuffer vertexSpv, ByteBuffer fragmentSpv, int uniformCount, Describer describe,
 		boolean hasDepthState, int compare, boolean writeDepth, boolean points) {
+		int[] bindings = new int[uniformCount];
+		for (int i = 0; i < uniformCount; i++) bindings[i] = i;
+		return build(encoder, name, vertexSpv, fragmentSpv, bindings, describe, hasDepthState, compare, writeDepth, points);
+	}
+
+	/** bindings[i]: the SPIR-V binding (set 0) of the uniform that goes in slot i. */
+	static Handles build(MetalEncoder encoder, String name, ByteBuffer vertexSpv, ByteBuffer fragmentSpv, int[] bindings, Describer describe,
+		boolean hasDepthState, int compare, boolean writeDepth, boolean points) {
 		long ctx = encoder.ctx;
 		long t0 = System.nanoTime(), t1 = t0, t2 = t0;
 		long vlib = 0, flib = 0, plib = 0;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long err = stack.nmalloc(1, 4096);
-			Translated v = translate(vertexSpv, true, uniformCount, points);
-			Translated f = translate(fragmentSpv, false, uniformCount, false);
+			Translated v = translate(vertexSpv, true, bindings, points);
+			Translated f = translate(fragmentSpv, false, bindings, false);
 			if (DUMP_DIR != null) dump(name, v, f);
 			String defines = BUILTIN_MSL ? SODIUM_TERRAIN.get(name) : null;
+			String twinDefines = null;
 			if (defines != null) {
-				v = new Translated(resource("sodium_terrain.vs.metal"), v.entry());
-				f = new Translated(defines + resource("sodium_terrain.fs.metal"), f.entry());
+				twinDefines = terrainDefines(v.msl());
+				v = new Translated(twinDefines + resource("sodium_terrain.vs.metal"), v.entry());
+				f = new Translated(twinDefines + defines + resource("sodium_terrain.fs.metal"), f.entry());
+			} else if (BUILTIN_MSL && SODIUM_TWINS.contains(name)) {
+				twinDefines = terrainDefines(v.msl()) + "#define SODIUM_OUTPUTS\n#define GLOBALS_SLOT " + slot(v.msl(), "u_Globals& \\w+", "buffer")
+					+ "\n#define TIME_SLOT " + slot(v.msl(), "u_SectionTimeInfo", "texture") + "\n#define LIGHT_SLOT " + slot(v.msl(), "u_LightTex", "texture") + "\n";
 			}
 			if (OVERRIDE_DIR != null) {
 				v = override(name + ".vs.metal", v);
@@ -101,9 +123,9 @@ final class Pipelines {
 				if (withoutDepth == 0) throw new IllegalStateException(name + ": " + MemoryUtil.memUTF8(err));
 			}
 			long pulled = 0;
-			if (defines != null && MetalTerrain.OCC && !name.contains("translucent")) {
+			if (twinDefines != null && MetalTerrain.OCC && !name.contains("translucent")) {
 				// Translucent stays on Sodium's own draws: its quads are drawn in sorted index-buffer order.
-				String twin = "#define PULLED\n" + resource("sodium_terrain.vs.metal");
+				String twin = "#define PULLED\n" + twinDefines + resource("sodium_terrain.vs.metal");
 				plib = library(ctx, twin, err);
 				if (plib == 0) throw new IllegalStateException(name + " pulled vertex: " + MemoryUtil.memUTF8(err));
 				pulled = Native.pipelineNew(ctx, plib, vname, flib, fname, describe.describe(stack, true, false), err, 4096);
@@ -124,6 +146,18 @@ final class Pipelines {
 				stateNs += t3 - t2;
 			}
 		}
+	}
+
+	/** The defines that make sodium_terrain.*.metal match Sodium's own vertex shader, given its translation. */
+	private static String terrainDefines(String msl) {
+		cameraOffset = msl.contains("u_CameraOffset");
+		return (cameraOffset ? "#define CAMERA_OFFSET\n" : "") + (msl.contains("abs(") ? "" : "#define SPHERICAL_FOG\n");
+	}
+
+	private static int slot(String msl, String parameter, String kind) {
+		Matcher m = Pattern.compile(parameter + " \\[\\[" + kind + "\\((\\d+)\\)").matcher(msl);
+		if (!m.find()) throw new IllegalStateException("Sodium's terrain shader has no " + parameter + ":\n" + msl);
+		return Integer.parseInt(m.group(1));
 	}
 
 	/**
@@ -216,19 +250,22 @@ final class Pipelines {
 	}
 	static int mslHits, mslMisses;
 
-	private static Translated translate(ByteBuffer spv, boolean vertex, int uniformCount, boolean points) {
-		if (!MSL_CACHE) return Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points);
+	private static Translated translate(ByteBuffer spv, boolean vertex, int[] bindings, boolean points) {
+		if (!MSL_CACHE) return Msl.translate(spv.asIntBuffer(), vertex, bindings, points);
 		String key;
 		try {
 			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
 			md.update(MSL_KEY_SALT.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 			md.update((byte) (vertex ? 0 : 1));
-			md.update(java.nio.ByteBuffer.allocate(4).putInt(uniformCount).array());
+			md.update(java.nio.ByteBuffer.allocate(4).putInt(bindings.length).array());
+			for (int i = 0; i < bindings.length; i++) {
+				if (bindings[i] != i) md.update(java.nio.ByteBuffer.allocate(8).putInt(i).putInt(bindings[i]).array());
+			}
 			md.update((byte) (points ? 1 : 0));
 			md.update(spv.duplicate());
 			key = java.util.HexFormat.of().formatHex(md.digest());
 		} catch (java.security.NoSuchAlgorithmException e) {
-			return Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points);
+			return Msl.translate(spv.asIntBuffer(), vertex, bindings, points);
 		}
 		java.nio.file.Path file = MSL_DIR.resolve(key);
 		try {
@@ -237,13 +274,13 @@ final class Pipelines {
 			if (nl > 0) {
 				mslHits++;
 				Translated hit = new Translated(text.substring(nl + 1), text.substring(0, nl));
-				if (MSL_MODE.equals("verify") && !hit.equals(Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points))) mslMismatches++;
+				if (MSL_MODE.equals("verify") && !hit.equals(Msl.translate(spv.asIntBuffer(), vertex, bindings, points))) mslMismatches++;
 				return hit;
 			}
 		} catch (java.io.IOException missing) {
 			// not cached yet
 		}
-		Translated t = Msl.translate(spv.asIntBuffer(), vertex, uniformCount, points);
+		Translated t = Msl.translate(spv.asIntBuffer(), vertex, bindings, points);
 		mslMisses++;
 		try {
 			java.nio.file.Files.createDirectories(MSL_DIR);

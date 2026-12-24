@@ -17,8 +17,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Optional;
-import java.util.OptionalDouble;
 import java.util.Set;
 import org.joml.Vector4fc;
 import org.jspecify.annotations.Nullable;
@@ -237,14 +235,39 @@ final class MetalEncoder implements CommandEncoderBackend {
 		return this.transientMemory;
 	}
 
+	/** The open pass, for its later subpasses; null between passes. */
+	private @Nullable RenderPassDescriptor passDescriptor;
+	private int subpass;
+	/** Views an earlier subpass of the open pass drew to: later subpasses load them whatever the descriptor says. */
+	private final Set<GpuTextureView> begun = new HashSet<>();
+
 	@Override
 	public RenderPassBackend createRenderPass(RenderPassDescriptor descriptor) {
-		List<RenderPassDescriptor.@Nullable Attachment<Optional<Vector4fc>>> colors = descriptor.colorAttachments();
-		RenderPassDescriptor.@Nullable Attachment<OptionalDouble> depth = descriptor.depthAttachment();
+		this.passDescriptor = descriptor;
+		this.subpass = 0;
+		this.begun.clear();
+		PassTargets targets = Versioned.targets(descriptor, 0);
+		this.begin(descriptor, targets);
+		var area = Versioned.renderArea(descriptor);
+		this.currentPass = new MetalPass(this, targets.depth() != null, area.x(), area.y(), area.width(), area.height());
+		return this.currentPass;
+	}
+
+	/** Ends the open subpass's encoder and opens the next subpass's; returns whether it has a depth attachment. */
+	boolean nextSubpass() {
+		RenderPassDescriptor descriptor = java.util.Objects.requireNonNull(this.passDescriptor, "No render pass");
+		PassTargets targets = Versioned.targets(descriptor, ++this.subpass);
+		this.begin(descriptor, targets);
+		return targets.depth() != null;
+	}
+
+	private void begin(RenderPassDescriptor descriptor, PassTargets targets) {
+		List<PassTargets.@Nullable Target> colors = targets.colors();
+		PassTargets.@Nullable Target depth = targets.depth();
 		// Anything sampled inside this pass must have its deferred clear in memory before the pass starts.
 		for (MetalTexture t : List.copyOf(this.pendingClears)) {
 			if (t.isClosed()) this.pendingClears.remove(t);
-			else if (!this.isAttachment(t, colors, depth)) this.flushClear(t);
+			else if (!this.isAttachment(t, targets)) this.flushClear(t);
 		}
 		int width = 0, height = 0;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -254,13 +277,16 @@ final class MetalEncoder implements CommandEncoderBackend {
 				var attachment = colors.get(i);
 				long handle = 0;
 				if (attachment != null) {
-					MetalTexture.View view = (MetalTexture.View) attachment.textureView();
+					MetalTexture.View view = (MetalTexture.View) attachment.view();
 					handle = view.handle;
 					width = view.getWidth(0);
 					height = view.getHeight(0);
-					Vector4fc clear = attachment.clearValue().orElse(view.baseMipLevel() == 0 ? view.metalTexture().pendingColorClear : null);
-					view.metalTexture().pendingColorClear = null;
-					if (clear != null) putClear(clears + i * 20L, clear);
+					if (this.begun.add(view)) {
+						Vector4fc clear = attachment.clearColor() != null ? attachment.clearColor() : view.baseMipLevel() == 0 ? view.metalTexture().pendingColorClear : null;
+						view.metalTexture().pendingColorClear = null;
+						if (clear != null) putClear(clears + i * 20L, clear);
+						else if (!attachment.load()) MemoryUtil.memPutFloat(clears + i * 20L, 2);
+					}
 				}
 				MemoryUtil.memPutAddress(colorHandles + i * 8L, handle);
 			}
@@ -268,17 +294,18 @@ final class MetalEncoder implements CommandEncoderBackend {
 			boolean clearDepth = false;
 			double depthValue = 0;
 			if (depth != null) {
-				MetalTexture.View view = (MetalTexture.View) depth.textureView();
+				MetalTexture.View view = (MetalTexture.View) depth.view();
 				MetalTexture texture = view.metalTexture();
 				depthHandle = view.handle;
 				if (colors.isEmpty()) {
 					width = view.getWidth(0);
 					height = view.getHeight(0);
 				}
-				OptionalDouble explicit = depth.clearValue();
-				clearDepth = explicit.isPresent() || !Double.isNaN(texture.pendingDepthClear);
-				depthValue = explicit.orElse(texture.pendingDepthClear);
-				texture.pendingDepthClear = Double.NaN;
+				if (this.begun.add(view)) {
+					clearDepth = !Double.isNaN(depth.clearDepth()) || !Double.isNaN(texture.pendingDepthClear);
+					depthValue = !Double.isNaN(depth.clearDepth()) ? depth.clearDepth() : texture.pendingDepthClear;
+					texture.pendingDepthClear = Double.NaN;
+				}
 			}
 			this.forgetSettledClears();
 			int colorCount = colors.size();
@@ -289,29 +316,24 @@ final class MetalEncoder implements CommandEncoderBackend {
 			int continued = Native.renderBegin(this.enc, colorCount, colorHandles, clears, depthHandle, clearDepth ? 1 : 0, (float) depthValue, width, height);
 			if (mcopt.metal.cpu.Cpu.PASS_AB) mcopt.metal.cpu.Cpu.PASS_TIMER.end();
 			if (this.submitIndex == TRACE_SUBMIT) {
-				StringBuilder targets = new StringBuilder();
+				StringBuilder names = new StringBuilder();
 				for (int i = 0; i < colors.size(); i++) {
 					var c = colors.get(i);
-					targets.append(c == null ? "-" : c.textureView().texture().getLabel() + (MemoryUtil.memGetFloat(clears + i * 20L) != 0 ? "(clear)" : "")).append(' ');
+					names.append(c == null ? "-" : c.view().texture().getLabel() + (MemoryUtil.memGetFloat(clears + i * 20L) == 1 ? "(clear)" : "")).append(' ');
 				}
-				if (depth != null) targets.append("depth=").append(depth.textureView().texture().getLabel()).append(clearDepth ? "(clear)" : "");
+				if (depth != null) names.append("depth=").append(depth.view().texture().getLabel()).append(clearDepth ? "(clear)" : "");
 				String how = switch (continued) { case 1 -> "pass (merged)"; case 2 -> "pass (merged, depth cleared in place)"; default -> "pass #" + this.encoderIndex; };
-				this.trace(how, "'" + descriptor.label().get() + "'", targets, width + "x" + height);
+				this.trace(how, "'" + descriptor.label().get() + "'" + (this.subpass > 0 ? " subpass " + this.subpass : ""), names, width + "x" + height);
 			}
 			if (continued == 0) this.encoderIndex++;
 		}
-		var area = Versioned.renderArea(descriptor);
-		this.currentPass = new MetalPass(this, depth != null, area.x(), area.y(), area.width(), area.height());
-		return this.currentPass;
 	}
 
-
-	private boolean isAttachment(MetalTexture t, List<RenderPassDescriptor.@Nullable Attachment<Optional<Vector4fc>>> colors,
-		RenderPassDescriptor.@Nullable Attachment<OptionalDouble> depth) {
-		for (var c : colors) {
-			if (c != null && c.textureView().texture() == t && c.textureView().baseMipLevel() == 0) return true;
+	private boolean isAttachment(MetalTexture t, PassTargets targets) {
+		for (var c : targets.colors()) {
+			if (c != null && c.view().texture() == t && c.view().baseMipLevel() == 0) return true;
 		}
-		return depth != null && depth.textureView().texture() == t;
+		return targets.depth() != null && targets.depth().view().texture() == t;
 	}
 
 	private void forgetSettledClears() {
@@ -332,6 +354,8 @@ final class MetalEncoder implements CommandEncoderBackend {
 		this.currentPass.end();
 		this.trace("  end, draws:", this.currentPass.draws, "triangles:", this.currentPass.indices / 3);
 		this.currentPass = null;
+		this.passDescriptor = null;
+		this.begun.clear();
 	}
 
 	/** Writes a deferred clear to memory with an empty pass: needed when the texture is read before it is drawn to. */
@@ -487,13 +511,24 @@ final class MetalEncoder implements CommandEncoderBackend {
 			sourceWidth * texel * sourceHeight, ((MetalTexture) destination).handle, layer, mip, destX, destY, copyWidth, copyHeight);
 	}
 
-	@Override
+	// The Runnable forms are the frontend's up to 26.3, the others from 26.4 on.
 	public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mip) {
 		this.copyTextureToBuffer(source, destination, offset, callback, mip, 0, 0, source.getWidth(mip), source.getHeight(mip));
 	}
 
-	@Override
-	public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, Runnable callback, int mip, int x, int y, int width, int height) {
+	public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, int mip) {
+		this.copyTextureToBuffer(source, destination, offset, null, mip, 0, 0, source.getWidth(mip), source.getHeight(mip));
+	}
+
+	public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, int mip, int x, int y, int width, int height) {
+		this.copyTextureToBuffer(source, destination, offset, null, mip, x, y, width, height);
+	}
+
+	/** Stencil formats aren't offered, so there's no stencil to clear. */
+	public void clearStencilTexture(GpuTexture texture, byte value) {
+	}
+
+	public void copyTextureToBuffer(GpuTexture source, GpuBuffer destination, long offset, @Nullable Runnable callback, int mip, int x, int y, int width, int height) {
 		this.trace("copyTextureToBuffer", source, width + "x" + height);
 		this.flushClear(source);
 		MetalBuffer target = this.use(destination);
@@ -504,11 +539,11 @@ final class MetalEncoder implements CommandEncoderBackend {
 			long pixels = (long) width * height;
 			this.afterGpuFinishes(() -> {
 				if (target.address != 0) swapRedBlue(target.address + offset, pixels);
-				callback.run();
+				if (callback != null) callback.run();
 			});
 			return;
 		}
-		this.afterGpuFinishes(callback);
+		if (callback != null) this.afterGpuFinishes(callback);
 	}
 
 	private static void swapRedBlue(long address, long pixels) {

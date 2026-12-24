@@ -13,8 +13,10 @@ Install
 1. Install Fabric for Minecraft @MC@: https://fabricmc.net/use/installer/
    (or in Prism Launcher: new instance, version @MC@, loader Fabric)
 2. Download Sodium for @MC@:
-   26.3: 0.9.2 (stable) https://cdn.modrinth.com/data/AANobbMI/versions/bAZQdGpg/sodium-fabric-0.9.2%2Bmc26.3.jar
-         or 0.9.3 (alpha) https://cdn.modrinth.com/data/AANobbMI/versions/v4PSXean/sodium-fabric-0.9.3-alpha.1%2Bmc26.3.jar
+   26.4.1: 0.9.4 https://cdn.modrinth.com/data/AANobbMI/versions/Q5eO2uNw/sodium-fabric-0.9.4%2Bmc26.4.jar
+   26.3: 0.9.2 https://cdn.modrinth.com/data/AANobbMI/versions/bAZQdGpg/sodium-fabric-0.9.2%2Bmc26.3.jar
+         or 0.9.3 (use this one with Iris) https://cdn.modrinth.com/data/AANobbMI/versions/tFcTKXDx/sodium-fabric-0.9.3%2Bmc26.3.jar
+         or 0.9.4 https://cdn.modrinth.com/data/AANobbMI/versions/WpLMZKBh/sodium-fabric-0.9.4%2Bmc26.3.jar
    26.2: 0.9.2 https://modrinth.com/mod/sodium/version/mc26.2-0.9.2-fabric
 3. Put mcopt-metal-@VERSION@.jar and the Sodium jar in your mods folder.
    Official launcher: ~/Library/Application Support/minecraft/mods

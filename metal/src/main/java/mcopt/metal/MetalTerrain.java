@@ -468,6 +468,10 @@ final class MetalTerrain {
 		MemoryUtil.memSet(frame, 0, FRAME_BYTES);
 		long g = ((MetalBuffer) globals.buffer()).address + globals.offset();
 		Matrix4f viewProj = new Matrix4f().set(MemoryUtil.memFloatBuffer(g, 16)).mul(new Matrix4f().set(MemoryUtil.memFloatBuffer(g + 64, 16)));
+		if (Pipelines.cameraOffset) {
+			long o = g + Pipelines.CAMERA_OFFSET_AT;
+			viewProj.translate(-MemoryUtil.memGetFloat(o), -MemoryUtil.memGetFloat(o + 4), -MemoryUtil.memGetFloat(o + 8));
+		}
 		viewProj.get(MemoryUtil.memFloatBuffer(frame, 16));
 		MemoryUtil.memPutFloat(frame + 64, width);
 		MemoryUtil.memPutFloat(frame + 68, height);

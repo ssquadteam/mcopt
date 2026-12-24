@@ -26,23 +26,31 @@ subprojects {
 
 	loom {
 		accessWidenerPath = file('src/main/resources/mcopt-metal.accesswidener')
+		// ./gradlew :<version>:runClient -PquickPlay=<world> opens that world from run/saves straight away.
+		if (project.hasProperty('quickPlay')) runs { client { programArgs '--quickPlaySingleplayer', project.property('quickPlay') } }
 	}
 
 	def remapFile = file('remap.properties')
 	def sharedJava = new File(shared, 'java')
+	// A version's own file at the same path as a shared one replaces it.
+	def versionJava = file('src/main/java')
+	def overrides = versionJava.exists() ? fileTree(versionJava).files.collect { versionJava.toPath().relativize(it.toPath()).toString() }.findAll { new File(sharedJava, it).exists() } : []
+	def pairs = []
 	if (remapFile.exists()) {
 		def remap = new Properties()
 		remapFile.withReader { remap.load(it) }
-		def pairs = remap.collectMany { k, v ->
+		pairs = remap.collectMany { k, v ->
 			def names = [k, v].collect { it.substring(it.lastIndexOf('.') + 1) }
 			[[k, v], [k.replace('.', '/'), v.replace('.', '/')]] + (names[0] == names[1] ? [] : [names])
 		}
+	}
+	if (pairs || overrides) {
 		def generated = layout.buildDirectory.dir('generated/sources/shared')
 		def remapShared = tasks.register('remapShared', Sync) {
-			from sharedJava
+			from(sharedJava) { exclude overrides }
 			into generated
 			outputs.upToDateWhen { false }
-			filter { String line -> pairs.inject(line) { l, p -> l.replaceAll((p[0].contains('/') ? '' : '(?<![\\w$])') + java.util.regex.Pattern.quote(p[0]) + '(?![\\w$])', java.util.regex.Matcher.quoteReplacement(p[1])) } }
+			if (pairs) filter { String line -> pairs.inject(line) { l, p -> l.replaceAll((p[0].contains('/') ? '' : '(?<![\\w$])') + java.util.regex.Pattern.quote(p[0]) + '(?![\\w$])', java.util.regex.Matcher.quoteReplacement(p[1])) } }
 		}
 		sourceSets.main.java.srcDir generated
 		tasks.named('compileJava') { dependsOn remapShared }

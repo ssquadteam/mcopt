@@ -14,6 +14,8 @@ class MetalTexture extends BaseGpuTexture {
 	long handle;
 	private final MetalEncoder encoder;
 	private boolean closed;
+	/** Open views; like GL, a closed texture keeps its MTLTexture until the last view closes. */
+	private int views;
 	/** Zero-copy (MetalEncoder.presentZeroCopy): the mailbox surface set handle rotates through, 0 otherwise. */
 	long zcSet;
 	/** Views of the whole texture, which share its handle and follow it when it changes. */
@@ -50,9 +52,13 @@ class MetalTexture extends BaseGpuTexture {
 	public void close() {
 		if (!this.closed) {
 			this.closed = true;
-			if (this.zcSet != 0) this.encoder.releaseZeroCopy(this);
-			else this.encoder.releaseLater(this.handle);
+			if (this.views == 0) this.release();
 		}
+	}
+
+	private void release() {
+		if (this.zcSet != 0) this.encoder.releaseZeroCopy(this);
+		else this.encoder.releaseLater(this.handle);
 	}
 
 	static final class View extends BaseGpuTextureView {
@@ -67,6 +73,7 @@ class MetalTexture extends BaseGpuTexture {
 			// A view of the whole texture is the texture itself; only sub-ranges need a real MTLTexture view.
 			this.ownsHandle = baseMip != 0 || mips != texture.getMipLevels();
 			this.handle = this.ownsHandle ? Native.textureView(texture.handle, baseMip, mips) : texture.handle;
+			texture.views++;
 			if (!this.ownsHandle) {
 				texture.wholeViews.removeIf(v -> v.closed);
 				texture.wholeViews.add(this);
@@ -79,7 +86,7 @@ class MetalTexture extends BaseGpuTexture {
 
 		@Override
 		public boolean isClosed() {
-			return this.closed || this.texture().isClosed();
+			return this.closed;
 		}
 
 		@Override
@@ -87,6 +94,8 @@ class MetalTexture extends BaseGpuTexture {
 			if (!this.closed) {
 				this.closed = true;
 				if (this.ownsHandle) this.encoder.releaseLater(this.handle);
+				MetalTexture texture = this.metalTexture();
+				if (--texture.views == 0 && texture.closed) texture.release();
 			}
 		}
 	}

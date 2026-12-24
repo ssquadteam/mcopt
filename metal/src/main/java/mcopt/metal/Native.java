@@ -137,7 +137,7 @@ final class Native {
 	}
 	private static final MethodHandle SLEEP_PRECISE = fn("mc_sleep_precise", false, null, JAVA_LONG);
 	private static final MethodHandle PROBE = fn("mc_probe", false, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG,
-		JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
+		JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle FX_NEW = fn("mc_fx_new", false, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle FX_FREE = fn("mc_fx_free", false, null, JAVA_LONG);
 	private static final MethodHandle FX_UPSCALE = fn("mc_fx_upscale", false, null, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG,
@@ -282,10 +282,10 @@ final class Native {
 	static void mailboxRetire() { try { MAILBOX_RETIRE.invokeExact(); } catch (Throwable t) { throw rethrow(t); } }
 	static boolean pace(double marginSeconds) { try { return (int) PACE.invokeExact(marginSeconds) != 0; } catch (Throwable t) { throw rethrow(t); } }
 	static int probe(long ctx, long draws, int count, int totalQuads, long globals, long globalsOffset, long atlas, long atlasSampler, int width, int height,
-		int depthCompare, int frontIsClockwise, long bits, long classes, long pixels, long err, int errCap) {
+		int depthCompare, int frontIsClockwise, int cameraOffset, long bits, long classes, long pixels, long err, int errCap) {
 		try {
 			return (int) PROBE.invokeExact(ctx, draws, count, totalQuads, globals, globalsOffset, atlas, atlasSampler, width, height, depthCompare, frontIsClockwise,
-				bits, classes, pixels, err, errCap);
+				cameraOffset, bits, classes, pixels, err, errCap);
 		} catch (Throwable t) { throw rethrow(t); }
 	}
 	static long fxNew(long ctx, int inW, int inH, int outW, int outH, int colorFormat, int depthFormat, long err, int errCap) { try { return (long) FX_NEW.invokeExact(ctx, inW, inH, outW, outH, colorFormat, depthFormat, err, errCap); } catch (Throwable t) { throw rethrow(t); } }

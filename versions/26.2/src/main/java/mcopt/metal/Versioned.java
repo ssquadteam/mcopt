@@ -27,6 +27,13 @@ final class Versioned {
 		return descriptor.renderArea;
 	}
 
+	static PassTargets targets(RenderPassDescriptor descriptor, int subpass) {
+		java.util.List<PassTargets.@Nullable Target> colors = new java.util.ArrayList<>();
+		for (var c : descriptor.colorAttachments()) colors.add(c == null ? null : new PassTargets.Target(c.textureView(), c.clearValue().orElse(null), Double.NaN, true, true));
+		var depth = descriptor.depthAttachment();
+		return new PassTargets(colors, depth == null ? null : new PassTargets.Target(depth.textureView(), null, depth.clearValue().orElse(Double.NaN), true, true));
+	}
+
 	static long createView(long window) {
 		return Native.layerAttach(GLFWNativeCocoa.glfwGetCocoaWindow(window));
 	}

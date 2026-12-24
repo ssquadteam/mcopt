@@ -138,6 +138,7 @@ final class MetalPipeline implements CompiledRenderPipeline {
 					case UNIFORM_BUFFER -> VulkanBindGroupLayout.VulkanBindGroupEntryType.UNIFORM_BUFFER;
 					case SAMPLED_IMAGE -> VulkanBindGroupLayout.VulkanBindGroupEntryType.SAMPLED_IMAGE;
 					case TEXEL_BUFFER -> VulkanBindGroupLayout.VulkanBindGroupEntryType.TEXEL_BUFFER;
+					case INPUT_ATTACHMENT -> throw new IllegalStateException("no input attachments before 26.4");
 				};
 				entries.add(new VulkanBindGroupLayout.Entry(type, s.name(), s.format()));
 			}
